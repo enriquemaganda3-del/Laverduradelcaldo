@@ -11,13 +11,13 @@ El proyecto está pensado para ejecutarse en entorno local o servidor Linux usan
 Ruta principal en el servidor actual:
 
 ```bash
-/home/desarrollo/opencode-chat
+Directorio de user
 ```
 
 Estructura principal:
 
 ```text
-/home/desarrollo/opencode-chat
+
 ├── backend
 ├── frontend
 ├── docker
@@ -147,7 +147,7 @@ Reglas generales:
 Ruta:
 
 ```bash
-/home/desarrollo/opencode-chat/backend
+/Directorio de user/desarrollo/opencode-chat/backend
 ```
 
 Puerto por defecto:
@@ -168,7 +168,7 @@ Puerto por defecto:
 Ruta:
 
 ```bash
-/home/desarrollo/opencode-chat/frontend
+/Directorio de user/desarrollo/opencode-chat/frontend
 ```
 
 Puerto por defecto:
@@ -188,7 +188,7 @@ Servicios:
 Ruta:
 
 ```bash
-/home/desarrollo/opencode-chat/docker/docker-compose.yml
+/Directorio de user/desarrollo/opencode-chat/docker/docker-compose.yml
 ```
 
 Puertos usados:
@@ -208,7 +208,7 @@ Frontend:     3001
 El backend usa un archivo `.env` dentro de:
 
 ```bash
-/home/desarrollo/opencode-chat/backend/.env
+/Directorio de user/desarrollo/opencode-chat/backend/.env
 ```
 
 Valores esperados de referencia:
@@ -241,7 +241,7 @@ No subir `.env` real al repositorio.
 ### Levantar infraestructura Docker
 
 ```bash
-cd /home/desarrollo/opencode-chat/docker
+cd /Directorio de user/desarrollo/opencode-chat/docker
 docker compose up -d
 ```
 
@@ -254,7 +254,7 @@ docker compose ps
 ### Backend en desarrollo
 
 ```bash
-cd /home/desarrollo/opencode-chat/backend
+cd /Directorio de user/desarrollo/opencode-chat/backend
 npm install
 npm run start:dev
 ```
@@ -262,7 +262,7 @@ npm run start:dev
 Compilar backend:
 
 ```bash
-cd /home/desarrollo/opencode-chat/backend
+cd /Directorio de user/desarrollo/opencode-chat/backend
 rm -rf dist
 npm run build
 ```
@@ -270,7 +270,7 @@ npm run build
 Reinicio fuerte del backend:
 
 ```bash
-cd /home/desarrollo/opencode-chat/backend
+cd /Directorio de user/desarrollo/opencode-chat/backend
 pkill -f "nest start" || true
 pkill -f "npm run start:dev" || true
 pkill -f "node.*dist/main" || true
@@ -282,7 +282,7 @@ npm run start:dev
 ### Frontend en desarrollo
 
 ```bash
-cd /home/desarrollo/opencode-chat/frontend
+cd /Directorio de user/desarrollo/opencode-chat/frontend
 npm install
 npm run dev -- -p 3001
 ```
@@ -290,14 +290,14 @@ npm run dev -- -p 3001
 Compilar frontend:
 
 ```bash
-cd /home/desarrollo/opencode-chat/frontend
+cd /Directorio de user/desarrollo/opencode-chat/frontend
 npm run build
 ```
 
 Reinicio fuerte del frontend:
 
 ```bash
-cd /home/desarrollo/opencode-chat/frontend
+cd /Directorio de user/desarrollo/opencode-chat/frontend
 pkill -f "next dev" || true
 rm -rf .next
 npm run dev -- -p 3001
@@ -345,7 +345,7 @@ Relaciones importantes:
 Consulta útil para revisar roles reales:
 
 ```bash
-cd /home/desarrollo/opencode-chat/docker
+cd /Directorio de user/desarrollo/opencode-chat/docker
 
 docker compose exec postgres psql -U opencode_user -d opencode_chat -c "
 SELECT
@@ -370,7 +370,7 @@ Importante: para seguridad y filtros reales se debe usar `roles.name` mediante `
 Los documentos se guardan dentro de:
 
 ```bash
-/home/desarrollo/opencode-chat/docs
+/Directorio de user/desarrollo/opencode-chat/docs
 ```
 
 Estructura esperada:
@@ -402,7 +402,7 @@ Los documentos `.pdf`, `.docx`, `.pptx` y `.xlsx` se convierten mediante MarkItD
 Ruta de MarkItDown:
 
 ```bash
-/home/desarrollo/opencode-chat/backend/.venv-markitdown/bin/markitdown
+/Directorio de user/desarrollo/opencode-chat/backend/.venv-markitdown/bin/markitdown
 ```
 
 ---
@@ -559,15 +559,15 @@ frontend/.env.example si aplica
 ## Flujo recomendado para levantar desde cero
 
 ```bash
-cd /home/desarrollo/opencode-chat/docker
+cd /Directorio de user/desarrollo/opencode-chat/docker
 docker compose up -d
 
-cd /home/desarrollo/opencode-chat/backend
+cd /Directorio de user/desarrollo/opencode-chat/backend
 npm install
 npm run build
 npm run start:dev
 
-cd /home/desarrollo/opencode-chat/frontend
+cd /Directorio de user/desarrollo/opencode-chat/frontend
 npm install
 npm run build
 npm run dev -- -p 3001
