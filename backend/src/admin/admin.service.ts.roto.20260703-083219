@@ -1,0 +1,666 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { access, mkdir, rename, readdir, stat, writeFile } from 'fs/promises';
+import { join } from 'path';
+import { DatabaseService } from '../database/database.service';
+import { UsersService } from '../users/users.service';
+import * as bcrypt from 'bcryptjs';
+import { createOtpauthUrl, generateTotpSecret } from '../auth/totp.util';
+
+export interface AdminCompany {
+  id: string;
+  name: string;
+  business_name: string | null;
+  commercial_name: string | null;
+  slug: string;
+  docs_path: string;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCompanyInput {
+  name: string;
+  business_name?: string;
+  commercial_name?: string;
+  slug?: string;
+}
+
+@Injectable()
+export class AdminService {
+  private readonly docsRootPath = '/home/desarrollo/opencode-chat/docs';
+
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly usersService: UsersService,
+  ) {}
+
+  private normalizeSlug(value: string): string {
+    return value
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80);
+  }
+
+
+  private async createCompanyDocsStructure(slug: string) {
+    const companyDocsPath = join(this.docsRootPath, slug);
+
+    await mkdir(companyDocsPath, { recursive: true });
+    await mkdir(join(companyDocsPath, 'pdf'), { recursive: true });
+    await mkdir(join(companyDocsPath, 'txt'), { recursive: true });
+    await mkdir(join(companyDocsPath, 'docx'), { recursive: true });
+    await mkdir(join(companyDocsPath, 'xlsx'), { recursive: true });
+    await mkdir(join(companyDocsPath, 'pptx'), { recursive: true });
+  }
+
+
+  private getArchiveSuffix(): string {
+    return new Date()
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace(/\..+/, '')
+      .replace('T', '-');
+  }
+
+  private isSuperAdmin(currentUser?: any): boolean {
+    return currentUser?.role === 'SUPER_ADMIN';
+  }
+
+  private getCurrentUserCompanySlug(currentUser?: any): string {
+    const companySlug = String(currentUser?.company_slug || '').trim();
+
+    if (
+      !this.isSuperAdmin(currentUser) &&
+      ['SUPER_ADMIN', 'COMPANY_ADMIN'].includes(conversation.user_role)
+    ) {
+      throw new ForbiddenException('No puedes ver conversaciones administrativas');
+    }
+
+    if (!canViewAllMonitoring) {
+      const currentCompanySlug = this.getCurrentUserCompanySlug(currentUser);
+
+      if (conversation.company_slug !== currentCompanySlug) {
+        throw new ForbiddenException('No puedes ver conversaciones de otra empresa');
+      }
+    }
+
+    const messages = await this.databaseService.query(
+      `
+      SELECT
+        id,
+        conversation_id,
+        role,
+        content,
+        created_at
+      FROM messages
+      WHERE conversation_id = $1
+      ORDER BY created_at ASC
+      `,
+      [conversationId],
+    );
+
+    return {
+      conversation,
+      messages,
+    };
+  }
+
+  async listAiSettings(currentUser?: any) {
+    if (!this.isSuperAdmin(currentUser)) {
+      const companySlug = this.getCurrentUserCompanySlug(currentUser);
+
+      return this.databaseService.query(
+        `
+        SELECT
+          ai.id,
+          ai.company_id,
+          c.name AS company_name,
+          c.slug AS company_slug,
+          c.active AS company_active,
+          ai.default_model,
+          ai.assistant_name,
+          ai.assistant_role,
+          ai.assistant_tone,
+          ai.assistant_rules,
+          ai.created_at,
+          ai.updated_at
+        FROM ai_settings ai
+        INNER JOIN companies c ON c.id = ai.company_id
+        WHERE c.slug = $1
+        ORDER BY c.name ASC
+        `,
+        [companySlug],
+      );
+    }
+
+    return this.databaseService.query(
+      `
+      SELECT
+        ai.id,
+        ai.company_id,
+        c.name AS company_name,
+        c.slug AS company_slug,
+        c.active AS company_active,
+        ai.default_model,
+        ai.assistant_name,
+        ai.assistant_role,
+        ai.assistant_tone,
+        ai.assistant_rules,
+        ai.created_at,
+        ai.updated_at
+      FROM ai_settings ai
+      INNER JOIN companies c ON c.id = ai.company_id
+      ORDER BY c.name ASC
+      `,
+    );
+  }
+
+  async updateAiSettings(
+    companyId: string,
+    input: {
+      default_model?: string;
+      assistant_name?: string;
+      assistant_role?: string;
+      assistant_tone?: string;
+      assistant_rules?: string;
+    },
+    currentUser?: any,
+  ) {
+    const companyRows = await this.databaseService.query(
+      `
+      SELECT id, slug
+      FROM companies
+      WHERE id = $1
+      LIMIT 1
+      `,
+      [companyId],
+    );
+
+    if (!companyRows[0]) {
+      throw new NotFoundException('Empresa no encontrada');
+    }
+
+    if (!this.isSuperAdmin(currentUser)) {
+      const currentCompanySlug = this.getCurrentUserCompanySlug(currentUser);
+
+      if (companyRows[0].slug !== currentCompanySlug) {
+        throw new ForbiddenException('No puedes administrar la IA de otra empresa');
+      }
+    }
+
+    const defaultModel = input.default_model?.trim() || 'opencode/big-pickle';
+    const assistantName = input.assistant_name?.trim() || 'Asistente interno';
+    const assistantRole =
+      input.assistant_role?.trim() ||
+      'Eres un asistente interno de la empresa. Ayuda al usuario de forma clara, amable, profesional y paso a paso.';
+    const assistantTone =
+      input.assistant_tone?.trim() ||
+      'Amable, claro, paciente, profesional e interactivo.';
+    const assistantRules =
+      input.assistant_rules?.trim() ||
+      'Responde en español. Usa documentos internos cuando estén disponibles. No inventes información interna. Si no sabes algo, dilo claramente.';
+
+    const rows = await this.databaseService.query(
+      `
+      INSERT INTO ai_settings (
+        company_id,
+        default_model,
+        assistant_name,
+        assistant_role,
+        assistant_tone,
+        assistant_rules
+      )
+      VALUES ($1, $2, $3, $4, $5, $6)
+      ON CONFLICT (company_id)
+      DO UPDATE SET
+        default_model = EXCLUDED.default_model,
+        assistant_name = EXCLUDED.assistant_name,
+        assistant_role = EXCLUDED.assistant_role,
+        assistant_tone = EXCLUDED.assistant_tone,
+        assistant_rules = EXCLUDED.assistant_rules,
+        updated_at = NOW()
+      RETURNING
+        id,
+        company_id,
+        default_model,
+        assistant_name,
+        assistant_role,
+        assistant_tone,
+        assistant_rules,
+        created_at,
+        updated_at
+      `,
+      [
+        companyId,
+        defaultModel,
+        assistantName,
+        assistantRole,
+        assistantTone,
+        assistantRules,
+      ],
+    );
+
+    return rows[0];
+  }
+
+  async createUser(input: {
+    name: string;
+    email: string;
+    password: string;
+    companySlug: string;
+    role: string;
+  }) {
+    return this.usersService.createUser(
+      input.name,
+      input.email,
+      input.password,
+      input.role,
+      input.companySlug,
+    );
+  }
+
+  async updateUser(
+    userId: string,
+    input: {
+      name?: string;
+      email?: string;
+      companySlug?: string;
+      role?: string;
+    },
+  ) {
+    const currentRows = await this.databaseService.query(
+      `
+      SELECT id, name, email, company_id, role_id, role
+      FROM users
+      WHERE id = $1
+      LIMIT 1
+      `,
+      [userId],
+    );
+
+    const current = currentRows[0];
+
+    if (!current) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    const name = input.name?.trim() || current.name;
+    const email = input.email?.trim().toLowerCase() || current.email;
+    const roleName = input.role?.trim() || current.role || 'USER';
+
+    let companyId = current.company_id;
+
+    if (input.companySlug) {
+      const companyRows = await this.databaseService.query(
+        `
+        SELECT id
+        FROM companies
+        WHERE slug = $1
+          AND active = TRUE
+        LIMIT 1
+        `,
+        [input.companySlug.trim()],
+      );
+
+      if (!companyRows[0]) {
+        throw new NotFoundException('Empresa activa no encontrada');
+      }
+
+      companyId = companyRows[0].id;
+    }
+
+    const roleRows = await this.databaseService.query(
+      `
+      SELECT id, name
+      FROM roles
+      WHERE name = $1
+      LIMIT 1
+      `,
+      [roleName],
+    );
+
+    if (!roleRows[0]) {
+      throw new NotFoundException('Rol no encontrado');
+    }
+
+    const duplicatedRows = await this.databaseService.query(
+      `
+      SELECT id
+      FROM users
+      WHERE email = $1
+        AND id <> $2
+      LIMIT 1
+      `,
+      [email, userId],
+    );
+
+    if (duplicatedRows[0]) {
+      throw new ConflictException('Ya existe otro usuario con ese correo');
+    }
+
+    const rows = await this.databaseService.query(
+      `
+      UPDATE users
+      SET
+        name = $1,
+        email = $2,
+        company_id = $3,
+        role_id = $4,
+        role = $5,
+        updated_at = NOW()
+      WHERE id = $6
+      RETURNING
+        id,
+        name,
+        email,
+        active,
+        CASE WHEN active THEN 'active' ELSE 'inactive' END AS status,
+        created_at,
+        updated_at
+      `,
+      [name, email, companyId, roleRows[0].id, roleRows[0].name, userId],
+    );
+
+    return rows[0];
+  }
+
+  async resetUserPassword(userId: string, password: string) {
+    const cleanPassword = password?.trim();
+
+    if (!cleanPassword || cleanPassword.length < 8) {
+      throw new ConflictException('La contraseña debe tener al menos 8 caracteres');
+    }
+
+    const passwordHash = await bcrypt.hash(cleanPassword, 10);
+
+    const rows = await this.databaseService.query(
+      `
+      UPDATE users
+      SET
+        password_hash = $1,
+        updated_at = NOW()
+      WHERE id = $2
+      RETURNING
+        id,
+        name,
+        email,
+        active,
+        CASE WHEN active THEN 'active' ELSE 'inactive' END AS status,
+        created_at,
+        updated_at
+      `,
+      [passwordHash, userId],
+    );
+
+    if (!rows[0]) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    return rows[0];
+  }
+
+  async deactivateUser(userId: string, currentUserId: string) {
+    if (userId === currentUserId) {
+      throw new BadRequestException('No puedes borrar tu propio usuario');
+    }
+
+    const rows = await this.databaseService.query(
+      `
+      UPDATE users
+      SET
+        active = FALSE,
+        status = 'inactive',
+        updated_at = NOW()
+      WHERE id = $1
+      RETURNING
+        id,
+        name,
+        email,
+        active,
+        CASE WHEN active THEN 'active' ELSE 'inactive' END AS status,
+        created_at,
+        updated_at
+      `,
+      [userId],
+    );
+
+    if (!rows[0]) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    return rows[0];
+  }
+
+
+  async activateUser(userId: string) {
+    const rows = await this.databaseService.query(
+      `
+      UPDATE users
+      SET
+        active = TRUE,
+        status = 'active',
+        updated_at = NOW()
+      WHERE id = $1
+      RETURNING
+        id,
+        name,
+        email,
+        active,
+        CASE WHEN active THEN 'active' ELSE 'inactive' END AS status,
+        created_at,
+        updated_at
+      `,
+      [userId],
+    );
+
+    if (!rows[0]) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    return rows[0];
+  }
+
+
+  async updateCompany(
+    companyId: string,
+    input: Partial<CreateCompanyInput>,
+  ): Promise<AdminCompany> {
+    const currentRows = await this.databaseService.query<AdminCompany>(
+      `
+      SELECT
+        id,
+        name,
+        business_name,
+        commercial_name,
+        slug,
+        docs_path,
+        active,
+        created_at,
+        updated_at
+      FROM companies
+      WHERE id = $1
+      LIMIT 1
+      `,
+      [companyId],
+    );
+
+    const current = currentRows[0];
+
+    if (!current) {
+      throw new NotFoundException('Empresa no encontrada');
+    }
+
+    const name = input.name?.trim() || current.name;
+    const businessName = input.business_name?.trim() || name;
+    const commercialName = input.commercial_name?.trim() || name;
+    const slug = this.normalizeSlug(input.slug || current.slug);
+
+    if (!name || !slug) {
+      throw new ConflictException('Nombre o slug inválido');
+    }
+
+    if (slug !== current.slug) {
+      const duplicatedRows = await this.databaseService.query<{ id: string }>(
+        `
+        SELECT id
+        FROM companies
+        WHERE slug = $1
+          AND id <> $2
+        LIMIT 1
+        `,
+        [slug, companyId],
+      );
+
+      if (duplicatedRows[0]) {
+        throw new ConflictException('Ya existe otra empresa con ese slug');
+      }
+
+      const oldDocsPath = join(this.docsRootPath, current.docs_path || current.slug);
+      const newDocsPath = join(this.docsRootPath, slug);
+
+      try {
+        await access(newDocsPath);
+        throw new ConflictException('Ya existe una carpeta con ese slug');
+      } catch (err) {
+        const error = err as { code?: string };
+
+        if (error.code && error.code !== 'ENOENT') {
+          throw err;
+        }
+      }
+
+      try {
+        await access(oldDocsPath);
+        await rename(oldDocsPath, newDocsPath);
+      } catch (err) {
+        const error = err as { code?: string };
+
+        if (!error.code || error.code !== 'ENOENT') {
+          throw err;
+        }
+
+        await this.createCompanyDocsStructure(slug);
+      }
+    }
+
+    await this.createCompanyDocsStructure(slug);
+
+    const rows = await this.databaseService.query<AdminCompany>(
+      `
+      UPDATE companies
+      SET
+        name = $1,
+        business_name = $2,
+        commercial_name = $3,
+        slug = $4,
+        docs_path = $5,
+        updated_at = NOW()
+      WHERE id = $6
+      RETURNING
+        id,
+        name,
+        business_name,
+        commercial_name,
+        slug,
+        docs_path,
+        active,
+        created_at,
+        updated_at
+      `,
+      [name, businessName, commercialName, slug, slug, companyId],
+    );
+
+    return rows[0];
+  }
+
+  async activateCompany(companyId: string): Promise<AdminCompany> {
+    const rows = await this.databaseService.query<AdminCompany>(
+      `
+      UPDATE companies
+      SET
+        active = TRUE,
+        deleted_at = NULL,
+        updated_at = NOW()
+      WHERE id = $1
+      RETURNING
+        id,
+        name,
+        business_name,
+        commercial_name,
+        slug,
+        docs_path,
+        active,
+        created_at,
+        updated_at
+      `,
+      [companyId],
+    );
+
+    if (!rows[0]) {
+      throw new NotFoundException('Empresa no encontrada');
+    }
+
+    await this.createCompanyDocsStructure(rows[0].docs_path || rows[0].slug);
+
+    return rows[0];
+  }
+
+  async deactivateCompany(companyId: string): Promise<AdminCompany> {
+    const companyRows = await this.databaseService.query<AdminCompany>(
+      `
+      SELECT
+        id,
+        name,
+        business_name,
+        commercial_name,
+        slug,
+        docs_path,
+        active,
+        created_at,
+        updated_at
+      FROM companies
+      WHERE id = $1
+      LIMIT 1
+      `,
+      [companyId],
+    );
+
+    const company = companyRows[0];
+
+    if (!company) {
+      throw new NotFoundException('Empresa no encontrada');
+    }
+
+    if (company.slug === 'cds') {
+      throw new ConflictException('La empresa principal CDS no se puede desactivar');
+    }
+
+    const rows = await this.databaseService.query<AdminCompany>(
+      `
+      UPDATE companies
+      SET
+        active = FALSE,
+        deleted_at = NOW(),
+        updated_at = NOW()
+      WHERE id = $1
+      RETURNING
+        id,
+        name,
+        business_name,
+        commercial_name,
+        slug,
+        docs_path,
+        active,
+        created_at,
+        updated_at
+      `,
+      [companyId],
+    );
+
+    return rows[0];
+  }
+
+}

@@ -1,0 +1,122 @@
+import { Injectable } from '@nestjs/common';
+import { readdir, readFile, stat } from 'fs/promises';
+import { join, extname } from 'path';
+import { PDFParse } from 'pdf-parse';
+import * as mammoth from 'mammoth';
+
+interface DocumentChunk {
+  filename: string;
+  content: string;
+}
+
+@Injectable()
+export class DocsContextService {
+  private readonly docsPath = '/home/desarrollo/opencode-chat/docs';
+  private readonly allowedExtensions = new Set(['.md', '.txt', '.pdf', '.docx']);
+
+  private async getFilesRecursive(directory: string): Promise<string[]> {
+    const entries = await readdir(directory, { withFileTypes: true });
+    const files: string[] = [];
+
+    for (const entry of entries) {
+      const fullPath = join(directory, entry.name);
+
+      if (entry.isDirectory()) {
+        files.push(...await this.getFilesRecursive(fullPath));
+      }
+
+      if (entry.isFile()) {
+        files.push(fullPath);
+      }
+    }
+
+    return files;
+  }
+
+  private async readDocumentContent(file: string): Promise<string> {
+    const extension = extname(file).toLowerCase();
+
+    if (extension === '.pdf') {
+      const buffer = await readFile(file);
+      const parser = new PDFParse({ data: buffer });
+
+      try {
+        const result = await parser.getText();
+        return result.text || '';
+      } finally {
+        await parser.destroy();
+      }
+    }
+
+    if (extension === '.docx') {
+      const result = await mammoth.extractRawText({ path: file });
+      return result.value || '';
+    }
+
+    return readFile(file, 'utf8');
+  }
+
+  async getRelevantContext(question: string): Promise<string> {
+    try {
+      await stat(this.docsPath);
+
+      const files = await this.getFilesRecursive(this.docsPath);
+      const readableFiles = files.filter((file) =>
+        this.allowedExtensions.has(extname(file).toLowerCase()),
+      );
+
+      const chunks: DocumentChunk[] = [];
+
+      for (const file of readableFiles) {
+        const content = await this.readDocumentContent(file);
+
+        if (!content.trim()) {
+          continue;
+        }
+
+        chunks.push({
+          filename: file.replace(this.docsPath + '/', ''),
+          content: content.slice(0, 12000),
+        });
+      }
+
+      if (chunks.length === 0) {
+        return '';
+      }
+
+      const normalizedQuestion = question.toLowerCase();
+
+      const rankedChunks = chunks
+        .map((chunk) => {
+          const text = chunk.content.toLowerCase();
+          const words = normalizedQuestion
+            .split(/\s+/)
+            .filter((word) => word.length > 3);
+
+          const score = words.reduce((total, word) => {
+            return total + (text.includes(word) ? 1 : 0);
+          }, 0);
+
+          return {
+            ...chunk,
+            score,
+          };
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5);
+
+      return rankedChunks
+        .map((chunk) => {
+          return [
+            `Archivo: ${chunk.filename}`,
+            'Contenido:',
+            chunk.content,
+          ].join('\n');
+        })
+        .join('\n\n---\n\n');
+    } catch (error) {
+      console.error('Error leyendo documentos internos:', error);
+      return '';
+    }
+  }
+}
